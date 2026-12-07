@@ -42,7 +42,8 @@ class MainActivity : AudioServiceActivity() {
         val proj = arrayOf(
             MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE,
             MediaStore.Audio.Media.ARTIST, MediaStore.Audio.Media.ALBUM,
-            MediaStore.Audio.Media.ALBUM_ID, MediaStore.Audio.Media.DURATION
+            MediaStore.Audio.Media.ALBUM_ID, MediaStore.Audio.Media.DURATION,
+            MediaStore.Audio.Media.DATE_ADDED
         )
         val sel = "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} >= 10000"
         contentResolver.query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, proj, sel, null, null)?.use { c ->
@@ -50,7 +51,7 @@ class MainActivity : AudioServiceActivity() {
                 out.add(
                     mapOf(
                         "id" to c.getLong(0), "title" to c.getString(1), "artist" to c.getString(2),
-                        "album" to c.getString(3), "albumId" to c.getLong(4), "duration" to c.getLong(5)
+                        "album" to c.getString(3), "albumId" to c.getLong(4), "duration" to c.getLong(5), "date" to c.getLong(6)
                     )
                 )
             }

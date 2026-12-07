@@ -248,7 +248,7 @@ Future<List<MediaItem>> loadSongs() async {
       album: m['album'] as String?,
       duration: Duration(milliseconds: (m['duration'] as num?)?.toInt() ?? 0),
       artUri: Uri.parse('content://media/external/audio/albumart/$aid'),
-      extras: {'sid': '$id', 'rid': id, 'aid': aid},
+      extras: {'sid': '$id', 'rid': id, 'aid': aid, 'date': (m['date'] as num?)?.toInt() ?? 0},
     );
   }).toList();
   list.sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
@@ -323,6 +323,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   int tab = 0;
   bool searching = false;
   String q = '';
+  int sortMode = 2; // 0 تاريخ تنازلي، 1 تاريخ تصاعدي، 2 اسم تصاعدي، 3 اسم تنازلي
   final sc = TextEditingController();
 
   @override
@@ -330,6 +331,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _load();
+    SharedPreferences.getInstance().then((sp) {
+      if (mounted) setState(() => sortMode = sp.getInt('sort') ?? 2);
+    });
+  }
+
+  Future<void> _setSort(int m) async {
+    setState(() => sortMode = m);
+    final sp = await SharedPreferences.getInstance();
+    await sp.setInt('sort', m);
   }
 
   @override
@@ -407,6 +417,23 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   s.title.toLowerCase().contains(k) || (s.artist ?? '').toLowerCase().contains(k))
               .toList();
         }
+        list = [...list];
+        int byName(MediaItem a, MediaItem b) => a.title.toLowerCase().compareTo(b.title.toLowerCase());
+        int byDate(MediaItem a, MediaItem b) =>
+            (a.extras!['date'] as int).compareTo(b.extras!['date'] as int);
+        switch (sortMode) {
+          case 0:
+            list.sort((a, b) => byDate(b, a));
+            break;
+          case 1:
+            list.sort(byDate);
+            break;
+          case 3:
+            list.sort((a, b) => byName(b, a));
+            break;
+          default:
+            list.sort(byName);
+        }
         if (list.isEmpty) {
           return Msg(
             icon: tab == 1 ? Icons.favorite_border : Icons.search_off,
@@ -434,13 +461,23 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                             child: Text('${list.length} أغنية',
                                 style: TextStyle(color: cs.onSurfaceVariant)),
                           ),
-                          FilledButton.tonalIcon(
-                            onPressed: () async {
-                              await handler.setShuffleMode(AudioServiceShuffleMode.all);
-                              await handler.playList(list, Random().nextInt(list.length));
-                            },
-                            icon: const Icon(Icons.shuffle),
-                            label: const Text('تشغيل عشوائي'),
+                          ValueListenableBuilder<bool>(
+                            valueListenable: handler.shuffleOn,
+                            builder: (context, on, _) => on
+                                ? FilledButton.icon(
+                                    onPressed: () =>
+                                        handler.setShuffleMode(AudioServiceShuffleMode.none),
+                                    icon: const Icon(Icons.shuffle_on_outlined),
+                                    label: const Text('إيقاف العشوائي'),
+                                  )
+                                : FilledButton.tonalIcon(
+                                    onPressed: () async {
+                                      await handler.setShuffleMode(AudioServiceShuffleMode.all);
+                                      await handler.playList(list, Random().nextInt(list.length));
+                                    },
+                                    icon: const Icon(Icons.shuffle),
+                                    label: const Text('تشغيل عشوائي'),
+                                  ),
                           ),
                         ],
                       ),
@@ -488,6 +525,18 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               )
             : const Text('Aplayer', style: TextStyle(fontWeight: FontWeight.bold)),
         actions: [
+          PopupMenuButton<int>(
+            icon: const Icon(Icons.sort),
+            tooltip: 'فرز',
+            initialValue: sortMode,
+            onSelected: _setSort,
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 0, child: Text('التاريخ: الأحدث أولاً')),
+              PopupMenuItem(value: 1, child: Text('التاريخ: الأقدم أولاً')),
+              PopupMenuItem(value: 2, child: Text('الاسم: تصاعدي (أ ← ي)')),
+              PopupMenuItem(value: 3, child: Text('الاسم: تنازلي (ي ← أ)')),
+            ],
+          ),
           IconButton(
             icon: Icon(searching ? Icons.close : Icons.search),
             onPressed: () => setState(() {
