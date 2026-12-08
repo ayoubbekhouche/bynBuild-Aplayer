@@ -54,6 +54,8 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   int _fails = 0;
   SharedPreferences? _sp;
   Timer? _sleep;
+  final ValueNotifier<List<String>> recent = ValueNotifier(<String>[]);
+  final ValueNotifier<Map<String, int>> counts = ValueNotifier(<String, int>{});
   final ValueNotifier<DateTime?> sleepAt = ValueNotifier(null);
   final ValueNotifier<double> speedV = ValueNotifier(1.0);
 
@@ -88,6 +90,13 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   Future<void> _init() async {
     _sp = await SharedPreferences.getInstance();
     favs.value = (_sp!.getStringList('favs') ?? <String>[]).toSet();
+    recent.value = _sp!.getStringList('recent') ?? <String>[];
+    final cm = <String, int>{};
+    for (final e in _sp!.getStringList('counts') ?? <String>[]) {
+      final i = e.lastIndexOf('=');
+      if (i > 0) cm[e.substring(0, i)] = int.tryParse(e.substring(i + 1)) ?? 0;
+    }
+    counts.value = cm;
     _p.playbackEventStream.listen((_) => _broadcast(), onError: (Object e, StackTrace s) {});
     _p.processingStateStream.listen((s) {
       if (s == ProcessingState.completed) _onDone();
@@ -141,6 +150,29 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     ));
   }
 
+  void _pushRecent(MediaItem it) {
+    final sid = it.extras!['sid'] as String;
+    final r = [sid, ...recent.value.where((e) => e != sid)];
+    if (r.length > 100) r.removeRange(100, r.length);
+    recent.value = r;
+    _sp?.setStringList('recent', r);
+  }
+
+  void _count(MediaItem it) {
+    final sid = it.extras!['sid'] as String;
+    final c = {...counts.value};
+    c[sid] = (c[sid] ?? 0) + 1;
+    counts.value = c;
+    _sp?.setStringList('counts', c.entries.map((e) => '${e.key}=${e.value}').toList());
+  }
+
+  void clearHistory() {
+    recent.value = <String>[];
+    counts.value = <String, int>{};
+    _sp?.remove('recent');
+    _sp?.remove('counts');
+  }
+
   void toggleFav([String? sid]) {
     final id = sid ?? mediaItem.value?.extras?['sid'] as String?;
     if (id == null) return;
@@ -186,6 +218,10 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
       await _p.setAudioSource(AudioSource.uri(Uri.parse(it.id)));
       _fails = 0;
       unawaited(_p.play());
+      _pushRecent(it);
+      Future.delayed(const Duration(seconds: 8), () {
+        if (mediaItem.value?.id == it.id && _p.playing) _count(it);
+      });
     } on PlayerInterruptedException {
       return;
     } catch (_) {
@@ -355,6 +391,65 @@ class App extends StatelessWidget {
   }
 }
 
+// ───────────────────────── Look & feel ─────────────────────────
+
+bool isDark(BuildContext c) => Theme.of(c).brightness == Brightness.dark;
+
+BoxDecoration glass(bool dark, {double r = 24, bool hi = false}) {
+  return BoxDecoration(
+    borderRadius: BorderRadius.circular(r),
+    color: hi
+        ? (dark ? const Color(0x664F46FF) : const Color(0x335B4BDB))
+        : (dark ? const Color(0x1AFFFFFF) : const Color(0xB3FFFFFF)),
+    border: Border.all(color: dark ? const Color(0x33FFFFFF) : const Color(0x225B4BDB)),
+  );
+}
+
+class Backdrop extends StatelessWidget {
+  final Widget child;
+  final bool forceDark;
+  const Backdrop({super.key, required this.child, this.forceDark = false});
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = forceDark || isDark(context);
+    return Container(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: dark
+              ? const [Color(0xFF3B25CC), Color(0xFF14108A), Color(0xFF1D17A8), Color(0xFF5B3CF5)]
+              : const [Color(0xFFF3F0FF), Color(0xFFE6E0FF)],
+          stops: dark ? const [0, 0.35, 0.7, 1] : null,
+        ),
+      ),
+      child: child,
+    );
+  }
+}
+
+void openPlayer(BuildContext context) {
+  Navigator.push(
+    context,
+    PageRouteBuilder<void>(
+      transitionDuration: const Duration(milliseconds: 320),
+      reverseTransitionDuration: const Duration(milliseconds: 260),
+      pageBuilder: (_, __, ___) => const PlayerPage(),
+      transitionsBuilder: (_, a, __, child) => SlideTransition(
+        position: Tween<Offset>(begin: const Offset(0, 1), end: Offset.zero).animate(
+            CurvedAnimation(parent: a, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic)),
+        child: child,
+      ),
+    ),
+  );
+}
+
+String dateText(int secs) {
+  final d = DateTime.fromMillisecondsSinceEpoch(secs * 1000);
+  return '${d.year}/${d.month.toString().padLeft(2, '0')}/${d.day.toString().padLeft(2, '0')}';
+}
+
 // ───────────────────────── Home ─────────────────────────
 
 class Home extends StatefulWidget {
@@ -367,7 +462,8 @@ class Home extends StatefulWidget {
 class _HomeState extends State<Home> with WidgetsBindingObserver {
   List<MediaItem> songs = [];
   String status = 'loading';
-  int tab = 0;
+  int tab = 0; // 0 الأغاني، 1 أعجبتني، 2 الفنانين
+  int nav = 0; // 0 الرئيسية، 1 الحديثة، 2 الأكثر تشغيلًا
   bool searching = false;
   String q = '';
   int sortMode = 2; // 0 تاريخ تنازلي، 1 تاريخ تصاعدي، 2 اسم تصاعدي، 3 اسم تنازلي
@@ -422,172 +518,176 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
   }
 
-  Widget _body() {
-    switch (status) {
-      case 'loading':
-        return const Center(child: CircularProgressIndicator());
-      case 'denied':
-        return Msg(
-          icon: Icons.lock_outline,
-          text: 'نحتاج إذن الوصول إلى الموسيقى لعرض أغانيك',
-          actions: [
-            FilledButton(onPressed: () => _load(), child: const Text('السماح')),
-            OutlinedButton(
-              onPressed: () => _ch.invokeMethod('settings'),
-              child: const Text('فتح الإعدادات'),
-            ),
-          ],
-        );
-      case 'error':
-        return Msg(
-          icon: Icons.error_outline,
-          text: 'حدث خطأ أثناء قراءة الأغاني',
-          actions: [FilledButton(onPressed: () => _load(), child: const Text('إعادة المحاولة'))],
-        );
-      case 'empty':
-        return Msg(
-          icon: Icons.library_music_outlined,
-          text: 'لم يتم العثور على أغانٍ على جهازك',
-          actions: [FilledButton(onPressed: () => _load(), child: const Text('تحديث'))],
-        );
+  List<MediaItem> _search(List<MediaItem> l) {
+    if (q.isEmpty) return l;
+    final k = q.toLowerCase();
+    return l
+        .where((s) =>
+            s.title.toLowerCase().contains(k) || (s.artist ?? '').toLowerCase().contains(k))
+        .toList();
+  }
+
+  List<MediaItem> _sorted(List<MediaItem> l) {
+    final list = [...l];
+    int byName(MediaItem a, MediaItem b) => a.title.toLowerCase().compareTo(b.title.toLowerCase());
+    int byDate(MediaItem a, MediaItem b) =>
+        (a.extras!['date'] as int).compareTo(b.extras!['date'] as int);
+    switch (sortMode) {
+      case 0:
+        list.sort((a, b) => byDate(b, a));
+        break;
+      case 1:
+        list.sort(byDate);
+        break;
+      case 3:
+        list.sort((a, b) => byName(b, a));
+        break;
+      default:
+        list.sort(byName);
     }
+    return list;
+  }
+
+  Widget _wrap(List<MediaItem> l, String empty, {Map<String, int>? counts, bool refresh = false}) {
+    if (l.isEmpty) {
+      return Msg(icon: Icons.music_off_outlined, text: q.isNotEmpty ? 'لا توجد نتائج' : empty);
+    }
+    return SongListView(
+        list: l, counts: counts, onRefresh: refresh ? () => _load(silent: true) : null);
+  }
+
+  Widget _content() {
+    if (status == 'loading') return const Center(child: CircularProgressIndicator());
+    if (status == 'denied') {
+      return Msg(
+        icon: Icons.lock_outline,
+        text: 'نحتاج إذن الوصول إلى الموسيقى لعرض أغانيك',
+        actions: [
+          FilledButton(onPressed: () => _load(), child: const Text('السماح')),
+          OutlinedButton(
+              onPressed: () => _ch.invokeMethod('settings'), child: const Text('فتح الإعدادات')),
+        ],
+      );
+    }
+    if (status == 'error') {
+      return Msg(
+        icon: Icons.error_outline,
+        text: 'حدث خطأ أثناء قراءة الأغاني',
+        actions: [FilledButton(onPressed: () => _load(), child: const Text('إعادة المحاولة'))],
+      );
+    }
+    if (status == 'empty') {
+      return Msg(
+        icon: Icons.library_music_outlined,
+        text: 'لم يتم العثور على أغانٍ على جهازك',
+        actions: [FilledButton(onPressed: () => _load(), child: const Text('تحديث'))],
+      );
+    }
+    if (nav == 1) {
+      return ValueListenableBuilder<List<String>>(
+        valueListenable: handler.recent,
+        builder: (context, r, _) {
+          final map = {for (final s in songs) s.extras!['sid'] as String: s};
+          final list = _search([
+            for (final id in r)
+              if (map.containsKey(id)) map[id]!
+          ]);
+          return _wrap(list, 'لم تشغّل أي أغنية بعد');
+        },
+      );
+    }
+    if (nav == 2) {
+      return ValueListenableBuilder<Map<String, int>>(
+        valueListenable: handler.counts,
+        builder: (context, c, _) {
+          final l = songs.where((s) => (c[s.extras!['sid']] ?? 0) > 0).toList();
+          l.sort((a, b) => (c[b.extras!['sid']] ?? 0).compareTo(c[a.extras!['sid']] ?? 0));
+          return _wrap(_search(l), 'ستظهر هنا الأغاني الأكثر استماعًا', counts: c);
+        },
+      );
+    }
+    if (tab == 2) return ArtistsView(songs: _search(songs));
     return ValueListenableBuilder<Set<String>>(
       valueListenable: handler.favs,
       builder: (context, favs, _) {
-        var list = tab == 1
-            ? songs.where((s) => favs.contains(s.extras!['sid'])).toList()
-            : songs;
-        if (q.isNotEmpty) {
-          final k = q.toLowerCase();
-          list = list
-              .where((s) =>
-                  s.title.toLowerCase().contains(k) || (s.artist ?? '').toLowerCase().contains(k))
-              .toList();
-        }
-        list = [...list];
-        int byName(MediaItem a, MediaItem b) => a.title.toLowerCase().compareTo(b.title.toLowerCase());
-        int byDate(MediaItem a, MediaItem b) =>
-            (a.extras!['date'] as int).compareTo(b.extras!['date'] as int);
-        switch (sortMode) {
-          case 0:
-            list.sort((a, b) => byDate(b, a));
-            break;
-          case 1:
-            list.sort(byDate);
-            break;
-          case 3:
-            list.sort((a, b) => byName(b, a));
-            break;
-          default:
-            list.sort(byName);
-        }
-        if (list.isEmpty) {
-          return Msg(
-            icon: tab == 1 ? Icons.favorite_border : Icons.search_off,
-            text: tab == 1 && q.isEmpty
-                ? 'لا توجد أغانٍ مفضلة بعد\nاضغط على القلب بجانب أي أغنية'
-                : 'لا توجد نتائج',
-          );
-        }
-        return StreamBuilder<MediaItem?>(
-          stream: handler.mediaItem,
-          builder: (context, snap) {
-            final cur = snap.data?.id;
-            final cs = Theme.of(context).colorScheme;
-            return RefreshIndicator(
-              onRefresh: () => _load(silent: true),
-              child: ListView.builder(
-                itemCount: list.length + 1,
-                itemBuilder: (context, i) {
-                  if (i == 0) {
-                    return Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Text('${list.length} أغنية',
-                                style: TextStyle(color: cs.onSurfaceVariant)),
-                          ),
-                          ValueListenableBuilder<bool>(
-                            valueListenable: handler.shuffleOn,
-                            builder: (context, on, _) => on
-                                ? FilledButton.icon(
-                                    onPressed: () =>
-                                        handler.setShuffleMode(AudioServiceShuffleMode.none),
-                                    icon: const Icon(Icons.shuffle_on_outlined),
-                                    label: const Text('إيقاف العشوائي'),
-                                  )
-                                : FilledButton.tonalIcon(
-                                    onPressed: () async {
-                                      await handler.setShuffleMode(AudioServiceShuffleMode.all);
-                                      await handler.playList(list, Random().nextInt(list.length));
-                                    },
-                                    icon: const Icon(Icons.shuffle),
-                                    label: const Text('تشغيل عشوائي'),
-                                  ),
-                          ),
-                        ],
-                      ),
-                    );
-                  }
-                  final s = list[i - 1];
-                  final fav = favs.contains(s.extras!['sid']);
-                  final playing = s.id == cur;
-                  return ListTile(
-                    leading: Art(item: s, size: 48),
-                    title: Text(s.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                            color: playing ? cs.primary : null,
-                            fontWeight: playing ? FontWeight.bold : null)),
-                    subtitle: Text(s.artist ?? '', maxLines: 1, overflow: TextOverflow.ellipsis),
-                    trailing: IconButton(
-                      icon: Icon(fav ? Icons.favorite : Icons.favorite_border,
-                          color: fav ? Colors.pinkAccent : null),
-                      onPressed: () => handler.toggleFav(s.extras!['sid'] as String),
-                    ),
-                    onTap: () {
-                      handler.playList(list, i - 1);
-                      Navigator.push(
-                          context, MaterialPageRoute(builder: (_) => const PlayerPage()));
-                    },
-                  );
-                },
-              ),
-            );
-          },
-        );
+        var list = tab == 1 ? songs.where((s) => favs.contains(s.extras!['sid'])).toList() : songs;
+        list = _sorted(_search(list));
+        return _wrap(
+            list, 'لا توجد أغانٍ مفضلة بعد\nاضغط على ⋮ بجانب أي أغنية لإضافتها',
+            refresh: tab == 0);
       },
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: searching
-            ? TextField(
-                controller: sc,
-                autofocus: true,
-                decoration: const InputDecoration(
-                    hintText: 'ابحث عن أغنية أو فنان', border: InputBorder.none),
-                onChanged: (v) => setState(() => q = v.trim()),
-              )
-            : const Text('Aplayer', style: TextStyle(fontWeight: FontWeight.bold)),
-        actions: [
-          PopupMenuButton<int>(
-            icon: const Icon(Icons.sort),
-            tooltip: 'فرز',
-            initialValue: sortMode,
-            onSelected: _setSort,
-            itemBuilder: (_) => const [
-              PopupMenuItem(value: 0, child: Text('التاريخ: الأحدث أولاً')),
-              PopupMenuItem(value: 1, child: Text('التاريخ: الأقدم أولاً')),
-              PopupMenuItem(value: 2, child: Text('الاسم: تصاعدي (أ ← ي)')),
-              PopupMenuItem(value: 3, child: Text('الاسم: تنازلي (ي ← أ)')),
-            ],
+  void _settings() {
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (c) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ValueListenableBuilder<ThemeMode>(
+              valueListenable: themeMode,
+              builder: (c, m, _) => SwitchListTile(
+                secondary: const Icon(Icons.dark_mode_outlined),
+                title: const Text('الوضع المظلم'),
+                value: m == ThemeMode.dark,
+                onChanged: (_) => toggleTheme(),
+              ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.refresh),
+              title: const Text('إعادة قراءة الأغاني'),
+              onTap: () {
+                Navigator.pop(c);
+                _load(silent: true);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.delete_outline),
+              title: const Text('مسح سجل الاستماع'),
+              onTap: () {
+                handler.clearHistory();
+                Navigator.pop(c);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _header() {
+    final title = nav == 0 ? 'الموسيقى' : (nav == 1 ? 'الحديثة' : 'الأكثر تشغيلًا');
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
+      child: Row(
+        children: [
+          IconButton(icon: const Icon(Icons.settings_outlined), onPressed: _settings),
+          Expanded(
+            child: searching
+                ? TextField(
+                    controller: sc,
+                    autofocus: true,
+                    decoration: const InputDecoration(
+                        hintText: 'ابحث عن أغنية أو فنان', border: InputBorder.none),
+                    onChanged: (v) => setState(() => q = v.trim()),
+                  )
+                : Text(title, style: const TextStyle(fontSize: 28, fontWeight: FontWeight.bold)),
           ),
+          if (!searching && nav == 0 && tab != 2)
+            PopupMenuButton<int>(
+              icon: const Icon(Icons.sort),
+              tooltip: 'فرز',
+              initialValue: sortMode,
+              onSelected: _setSort,
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: 0, child: Text('التاريخ: الأحدث أولاً')),
+                PopupMenuItem(value: 1, child: Text('التاريخ: الأقدم أولاً')),
+                PopupMenuItem(value: 2, child: Text('الاسم: تصاعدي (أ ← ي)')),
+                PopupMenuItem(value: 3, child: Text('الاسم: تنازلي (ي ← أ)')),
+              ],
+            ),
           IconButton(
             icon: Icon(searching ? Icons.close : Icons.search),
             onPressed: () => setState(() {
@@ -596,35 +696,111 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               sc.clear();
             }),
           ),
-          ValueListenableBuilder<ThemeMode>(
-            valueListenable: themeMode,
-            builder: (context, m, _) => IconButton(
-              icon: Icon(m == ThemeMode.dark ? Icons.light_mode : Icons.dark_mode),
-              onPressed: toggleTheme,
-            ),
-          ),
         ],
       ),
-      body: _body(),
-      bottomNavigationBar: Column(
-        mainAxisSize: MainAxisSize.min,
+    );
+  }
+
+  Widget _tabs() {
+    const labels = ['الأغاني', 'أعجبتني', 'الفنانين'];
+    const icons = [Icons.music_note, Icons.favorite_border, Icons.person_outline];
+    final cs = Theme.of(context).colorScheme;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(14, 4, 14, 8),
+      padding: const EdgeInsets.all(4),
+      decoration: glass(isDark(context), r: 28),
+      child: Row(
         children: [
-          const MiniPlayer(),
-          NavigationBar(
-            selectedIndex: tab,
-            onDestinationSelected: (i) => setState(() => tab = i),
+          for (var i = 0; i < 3; i++)
+            Expanded(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => setState(() => tab = i),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 200),
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(24),
+                    color: tab == i ? const Color(0xFF5B4BF0) : Colors.transparent,
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(icons[i],
+                          size: 18, color: tab == i ? Colors.white : cs.onSurfaceVariant),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(labels[i],
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: tab == i ? Colors.white : cs.onSurfaceVariant)),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _nav() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+      child: Container(
+        decoration: glass(isDark(context), r: 30),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(30),
+          child: NavigationBar(
+            backgroundColor: Colors.transparent,
+            surfaceTintColor: Colors.transparent,
+            elevation: 0,
+            height: 68,
+            indicatorColor: const Color(0x665B4BF0),
+            selectedIndex: nav,
+            onDestinationSelected: (i) => setState(() => nav = i),
             destinations: const [
               NavigationDestination(
-                  icon: Icon(Icons.music_note_outlined),
-                  selectedIcon: Icon(Icons.music_note),
-                  label: 'الأغاني'),
+                  icon: Icon(Icons.home_outlined),
+                  selectedIcon: Icon(Icons.home_rounded),
+                  label: 'الرئيسية'),
               NavigationDestination(
-                  icon: Icon(Icons.favorite_border),
-                  selectedIcon: Icon(Icons.favorite),
-                  label: 'أعجبتني'),
+                  icon: Icon(Icons.history), selectedIcon: Icon(Icons.history), label: 'الحديثة'),
+              NavigationDestination(
+                  icon: Icon(Icons.bar_chart_rounded),
+                  selectedIcon: Icon(Icons.bar_chart_rounded),
+                  label: 'الأكثر تشغيلًا'),
             ],
           ),
-        ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Backdrop(
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        resizeToAvoidBottomInset: false,
+        body: SafeArea(
+          bottom: false,
+          child: Column(
+            children: [
+              _header(),
+              if (nav == 0 && status == 'ok') _tabs(),
+              Expanded(child: _content()),
+            ],
+          ),
+        ),
+        bottomNavigationBar: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [const MiniPlayer(), _nav()],
+        ),
       ),
     );
   }
@@ -640,7 +816,7 @@ class Msg extends StatelessWidget {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return Center(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.all(32),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -657,6 +833,332 @@ class Msg extends StatelessWidget {
             Wrap(spacing: 8, runSpacing: 8, alignment: WrapAlignment.center, children: actions),
           ],
         ),
+      ),
+    );
+  }
+}
+
+// ───────────────────────── Song list ─────────────────────────
+
+class SongListView extends StatelessWidget {
+  final List<MediaItem> list;
+  final Map<String, int>? counts;
+  final Future<void> Function()? onRefresh;
+  const SongListView({super.key, required this.list, this.counts, this.onRefresh});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return StreamBuilder<MediaItem?>(
+      stream: handler.mediaItem,
+      initialData: handler.mediaItem.value,
+      builder: (context, snap) {
+        final cur = snap.data?.id;
+        final lv = ListView.builder(
+          padding: const EdgeInsets.only(bottom: 12),
+          itemCount: list.length + 1,
+          itemBuilder: (context, i) {
+            if (i == 0) {
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(18, 0, 14, 4),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text('${list.length} أغنية',
+                          style: TextStyle(color: cs.onSurfaceVariant)),
+                    ),
+                    ValueListenableBuilder<bool>(
+                      valueListenable: handler.shuffleOn,
+                      builder: (context, on, _) => on
+                          ? FilledButton.icon(
+                              onPressed: () => handler.setShuffleMode(AudioServiceShuffleMode.none),
+                              icon: const Icon(Icons.shuffle_on_outlined),
+                              label: const Text('إيقاف العشوائي'),
+                            )
+                          : FilledButton.tonalIcon(
+                              onPressed: () async {
+                                await handler.setShuffleMode(AudioServiceShuffleMode.all);
+                                handler.playList(list, Random().nextInt(list.length));
+                                if (context.mounted) openPlayer(context);
+                              },
+                              icon: const Icon(Icons.shuffle),
+                              label: const Text('تشغيل عشوائي'),
+                            ),
+                    ),
+                  ],
+                ),
+              );
+            }
+            final s = list[i - 1];
+            final n = counts?[s.extras!['sid']];
+            return SongTile(
+              item: s,
+              playing: s.id == cur,
+              extra: n == null ? '' : ' • $n مرة',
+              onTap: () {
+                handler.playList(list, i - 1);
+                openPlayer(context);
+              },
+            );
+          },
+        );
+        return onRefresh == null ? lv : RefreshIndicator(onRefresh: onRefresh!, child: lv);
+      },
+    );
+  }
+}
+
+class SongTile extends StatelessWidget {
+  final MediaItem item;
+  final bool playing;
+  final String extra;
+  final VoidCallback onTap;
+  const SongTile(
+      {super.key,
+      required this.item,
+      required this.playing,
+      required this.extra,
+      required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+      child: Ink(
+        decoration: glass(isDark(context), hi: playing),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(24),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(10),
+            child: Row(
+              children: [
+                Art(item: item, size: 56, radius: 16),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(item.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: playing ? FontWeight.bold : FontWeight.w600)),
+                      const SizedBox(height: 3),
+                      Text('${item.artist ?? ''} • ${fmt(item.duration ?? Duration.zero)}$extra',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant)),
+                    ],
+                  ),
+                ),
+                if (playing) const EqBars(),
+                SongMenu(item: item),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class SongMenu extends StatelessWidget {
+  final MediaItem item;
+  final Color? color;
+  const SongMenu({super.key, required this.item, this.color});
+
+  void _info(BuildContext context) {
+    final e = item.extras!;
+    showDialog<void>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('معلومات الأغنية'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('العنوان: ${item.title}'),
+            Text('الفنان: ${item.artist ?? ''}'),
+            Text('الألبوم: ${item.album ?? '-'}'),
+            Text('المدة: ${fmt(item.duration ?? Duration.zero)}'),
+            Text('أُضيفت في: ${dateText(e['date'] as int)}'),
+          ],
+        ),
+        actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('إغلاق'))],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final sid = item.extras!['sid'] as String;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ValueListenableBuilder<Set<String>>(
+          valueListenable: handler.favs,
+          builder: (context, f, _) => f.contains(sid)
+              ? const Icon(Icons.favorite, size: 18, color: Colors.pinkAccent)
+              : const SizedBox.shrink(),
+        ),
+        PopupMenuButton<String>(
+          icon: Icon(Icons.more_vert, color: color),
+          onSelected: (v) {
+            if (v == 'fav') handler.toggleFav(sid);
+            if (v == 'info') _info(context);
+          },
+          itemBuilder: (_) => [
+            PopupMenuItem(
+                value: 'fav',
+                child: Text(handler.favs.value.contains(sid)
+                    ? 'إزالة من المفضلة'
+                    : 'إضافة إلى المفضلة')),
+            const PopupMenuItem(value: 'info', child: Text('معلومات الأغنية')),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class EqBars extends StatefulWidget {
+  const EqBars({super.key});
+
+  @override
+  State<EqBars> createState() => _EqBarsState();
+}
+
+class _EqBarsState extends State<EqBars> with SingleTickerProviderStateMixin {
+  late final AnimationController c =
+      AnimationController(vsync: this, duration: const Duration(milliseconds: 900));
+
+  @override
+  void dispose() {
+    c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final color = Theme.of(context).brightness == Brightness.dark
+        ? Colors.white
+        : Theme.of(context).colorScheme.primary;
+    return StreamBuilder<bool>(
+      stream: handler.playbackState.map((s) => s.playing).distinct(),
+      initialData: handler.playbackState.value.playing,
+      builder: (context, snap) {
+        final on = snap.data ?? false;
+        if (on && !c.isAnimating) {
+          c.repeat();
+        } else if (!on && c.isAnimating) {
+          c.stop();
+        }
+        return AnimatedBuilder(
+          animation: c,
+          builder: (_, __) => SizedBox(
+            width: 28,
+            height: 24,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                for (var i = 0; i < 4; i++)
+                  Container(
+                    width: 3.5,
+                    margin: const EdgeInsets.symmetric(horizontal: 1.5),
+                    height: 6 + 16 * (0.5 + 0.5 * sin(c.value * 2 * pi + i * 1.7)),
+                    decoration:
+                        BoxDecoration(color: color, borderRadius: BorderRadius.circular(2)),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+// ───────────────────────── Artists ─────────────────────────
+
+class ArtistsView extends StatelessWidget {
+  final List<MediaItem> songs;
+  const ArtistsView({super.key, required this.songs});
+
+  @override
+  Widget build(BuildContext context) {
+    final g = <String, List<MediaItem>>{};
+    for (final s in songs) {
+      g.putIfAbsent(s.artist ?? 'فنان غير معروف', () => []).add(s);
+    }
+    final names = g.keys.toList()..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    if (names.isEmpty) return const Msg(icon: Icons.person_off_outlined, text: 'لا توجد نتائج');
+    final cs = Theme.of(context).colorScheme;
+    return ListView.builder(
+      padding: const EdgeInsets.only(bottom: 12),
+      itemCount: names.length,
+      itemBuilder: (context, i) {
+        final name = names[i];
+        final list = g[name]!;
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+          child: Ink(
+            decoration: glass(isDark(context)),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(24),
+              onTap: () => Navigator.push(context,
+                  MaterialPageRoute<void>(builder: (_) => ArtistPage(name: name, list: list))),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Row(
+                  children: [
+                    const CircleAvatar(
+                        radius: 26,
+                        backgroundColor: Color(0x335B4BF0),
+                        child: Icon(Icons.person)),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+                          Text('${list.length} أغنية',
+                              style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant)),
+                        ],
+                      ),
+                    ),
+                    const Icon(Icons.chevron_left),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class ArtistPage extends StatelessWidget {
+  final String name;
+  final List<MediaItem> list;
+  const ArtistPage({super.key, required this.name, required this.list});
+
+  @override
+  Widget build(BuildContext context) {
+    final sorted = [...list]..sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
+    return Backdrop(
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        appBar: AppBar(backgroundColor: Colors.transparent, title: Text(name)),
+        body: SongListView(list: sorted),
+        bottomNavigationBar: const MiniPlayer(),
       ),
     );
   }
@@ -735,7 +1237,8 @@ class _ArtState extends State<Art> {
 class PlayPause extends StatelessWidget {
   final double size;
   final bool filled;
-  const PlayPause({super.key, this.size = 32, this.filled = false});
+  final double pad;
+  const PlayPause({super.key, this.size = 32, this.filled = false, this.pad = 20});
 
   @override
   Widget build(BuildContext context) {
@@ -752,7 +1255,7 @@ class PlayPause extends StatelessWidget {
                   backgroundColor: const Color(0xFF4A3FE0),
                   foregroundColor: Colors.white,
                   side: const BorderSide(color: Colors.white24),
-                  padding: const EdgeInsets.all(20))
+                  padding: EdgeInsets.all(pad))
               : null,
           onPressed: busy ? null : (playing ? handler.pause : handler.play),
           icon: busy
@@ -779,38 +1282,48 @@ class MiniPlayer extends StatelessWidget {
         final it = snap.data;
         if (it == null) return const SizedBox.shrink();
         final cs = Theme.of(context).colorScheme;
-        return Material(
-          color: cs.surfaceContainerHigh,
-          child: InkWell(
-            onTap: () => Navigator.push(
-                context, MaterialPageRoute(builder: (_) => const PlayerPage())),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
-              child: Row(
-                children: [
-                  Art(item: it, size: 46, radius: 10),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(it.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontWeight: FontWeight.bold)),
-                        Text(it.artist ?? '',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
-                      ],
-                    ),
+        return Directionality(
+          textDirection: TextDirection.ltr,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+            child: Ink(
+              decoration: glass(isDark(context), r: 28, hi: true),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(28),
+                onTap: () => openPlayer(context),
+                child: Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: Row(
+                    children: [
+                      Art(item: it, size: 54, radius: 16),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(it.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+                            Text(it.artist ?? '',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                          iconSize: 28,
+                          icon: const Icon(Icons.skip_previous_rounded),
+                          onPressed: handler.skipToPrevious),
+                      const PlayPause(size: 26, filled: true, pad: 10),
+                      IconButton(
+                          iconSize: 28,
+                          icon: const Icon(Icons.skip_next_rounded),
+                          onPressed: handler.skipToNext),
+                    ],
                   ),
-                  const PlayPause(),
-                  IconButton(
-                      iconSize: 28,
-                      icon: const Icon(Icons.skip_next_rounded),
-                      onPressed: handler.skipToNext),
-                ],
+                ),
               ),
             ),
           ),
@@ -822,11 +1335,24 @@ class MiniPlayer extends StatelessWidget {
 
 // ───────────────────────── Full player ─────────────────────────
 
+ThemeData playerTheme(ThemeData base) => base.copyWith(
+      iconButtonTheme:
+          IconButtonThemeData(style: IconButton.styleFrom(foregroundColor: Colors.white)),
+      sliderTheme: const SliderThemeData(
+        activeTrackColor: Colors.white,
+        inactiveTrackColor: Colors.white24,
+        thumbColor: Colors.white,
+        trackHeight: 4,
+        thumbShape: RoundSliderThumbShape(enabledThumbRadius: 9),
+        overlayShape: RoundSliderOverlayShape(overlayRadius: 16),
+      ),
+    );
+
 class PlayerPage extends StatelessWidget {
   const PlayerPage({super.key});
 
-  Future<void> _sleepDialog(BuildContext context) {
-    return showDialog<void>(
+  void _sleepDialog(BuildContext context) {
+    showDialog<void>(
       context: context,
       builder: (c) => SimpleDialog(
         title: const Text('مؤقت النوم'),
@@ -852,8 +1378,8 @@ class PlayerPage extends StatelessWidget {
     );
   }
 
-  Future<void> _speedDialog(BuildContext context) {
-    return showDialog<void>(
+  void _speedDialog(BuildContext context) {
+    showDialog<void>(
       context: context,
       builder: (c) => SimpleDialog(
         title: const Text('سرعة التشغيل'),
@@ -874,53 +1400,16 @@ class PlayerPage extends StatelessWidget {
     );
   }
 
-  void _queue(BuildContext context) {
-    final items = handler.upcoming;
-    final cur = handler.position;
+  void _volumeSheet(BuildContext context) {
+    final theme = playerTheme(Theme.of(context));
     showModalBottomSheet<void>(
       context: context,
       backgroundColor: const Color(0xFF1B1596),
-      isScrollControlled: true,
-      builder: (c) => SizedBox(
-        height: MediaQuery.of(c).size.height * 0.6,
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Text('قائمة التشغيل (${items.length})',
-                  style: const TextStyle(
-                      color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
-            ),
-            Expanded(
-              child: ListView.builder(
-                controller: ScrollController(initialScrollOffset: max(0.0, (cur - 2) * 64.0)),
-                itemExtent: 64,
-                itemCount: items.length,
-                itemBuilder: (c, i) {
-                  final s = items[i];
-                  final on = i == cur;
-                  return ListTile(
-                    leading: Art(item: s, size: 44, radius: 8),
-                    title: Text(s.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                            color: on ? Colors.white : Colors.white70,
-                            fontWeight: on ? FontWeight.bold : FontWeight.normal)),
-                    subtitle: Text(s.artist ?? '',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(color: Colors.white54)),
-                    trailing: on ? const Icon(Icons.graphic_eq, color: Colors.white) : null,
-                    onTap: () {
-                      handler.jumpTo(i);
-                      Navigator.pop(c);
-                    },
-                  );
-                },
-              ),
-            ),
-          ],
+      builder: (c) => Theme(
+        data: theme,
+        child: const Padding(
+          padding: EdgeInsets.fromLTRB(24, 24, 24, 40),
+          child: Directionality(textDirection: TextDirection.ltr, child: VolumeBar()),
         ),
       ),
     );
@@ -928,108 +1417,66 @@ class PlayerPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final base = Theme.of(context);
+    final theme = playerTheme(Theme.of(context));
     return Directionality(
       textDirection: TextDirection.ltr,
       child: Theme(
-        data: base.copyWith(
-          iconButtonTheme: IconButtonThemeData(
-              style: IconButton.styleFrom(foregroundColor: Colors.white)),
-          sliderTheme: const SliderThemeData(
-            activeTrackColor: Colors.white,
-            inactiveTrackColor: Colors.white24,
-            thumbColor: Colors.white,
-            trackHeight: 4,
-            thumbShape: RoundSliderThumbShape(enabledThumbRadius: 9),
-            overlayShape: RoundSliderOverlayShape(overlayRadius: 16),
-          ),
-        ),
-        child: Scaffold(
-          backgroundColor: const Color(0xFF14108A),
-          body: StreamBuilder<MediaItem?>(
-            stream: handler.mediaItem,
-            initialData: handler.mediaItem.value,
-            builder: (context, snap) {
-              final it = snap.data;
-              if (it == null) {
-                WidgetsBinding.instance
-                    .addPostFrameCallback((_) => Navigator.of(context).maybePop());
-                return const SizedBox.shrink();
-              }
-              final mq = MediaQuery.of(context);
-              final size = min(mq.size.width - 56, mq.size.height * 0.42);
-              return Container(
-                decoration: const BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [
-                      Color(0xFF3B25CC),
-                      Color(0xFF14108A),
-                      Color(0xFF1D17A8),
-                      Color(0xFF5B3CF5),
-                    ],
-                    stops: [0, 0.35, 0.7, 1],
-                  ),
-                ),
-                child: SafeArea(
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.symmetric(horizontal: 24),
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(
-                          minHeight: mq.size.height - mq.padding.top - mq.padding.bottom),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        data: theme,
+        child: Backdrop(
+          forceDark: true,
+          child: Scaffold(
+            backgroundColor: Colors.transparent,
+            body: SafeArea(
+              child: StreamBuilder<MediaItem?>(
+                stream: handler.mediaItem,
+                initialData: handler.mediaItem.value,
+                builder: (context, snap) {
+                  final it = snap.data;
+                  if (it == null) {
+                    WidgetsBinding.instance
+                        .addPostFrameCallback((_) => Navigator.of(context).maybePop());
+                    return const SizedBox.shrink();
+                  }
+                  final mq = MediaQuery.of(context);
+                  final size = min(mq.size.width * 0.68, mq.size.height * 0.34);
+                  final up = handler.upcoming;
+                  final cur = min(handler.position, max(0, up.length - 1));
+                  final remaining = up.length - cur;
+                  const divider = SizedBox(
+                      height: 28, child: VerticalDivider(width: 1, color: Colors.white24));
+                  return CustomScrollView(
+                    slivers: [
+                      SliverToBoxAdapter(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 24),
+                          child: Column(
                             children: [
-                              IconButton(
-                                  iconSize: 36,
-                                  icon: const Icon(Icons.keyboard_arrow_down),
-                                  onPressed: () => Navigator.pop(context)),
                               Row(
                                 children: [
-                                  ValueListenableBuilder<Set<String>>(
-                                    valueListenable: handler.favs,
-                                    builder: (context, f, _) {
-                                      final fav = f.contains(it.extras!['sid']);
-                                      return IconButton(
-                                        iconSize: 28,
-                                        style: IconButton.styleFrom(
-                                            foregroundColor:
-                                                fav ? Colors.pinkAccent : Colors.white),
-                                        icon: Icon(fav ? Icons.favorite : Icons.favorite_border),
-                                        onPressed: () => handler.toggleFav(),
-                                      );
-                                    },
+                                  IconButton(
+                                      iconSize: 36,
+                                      icon: const Icon(Icons.keyboard_arrow_down),
+                                      onPressed: () => Navigator.pop(context)),
+                                  const Expanded(
+                                    child: Text('قيد التشغيل',
+                                        textAlign: TextAlign.center,
+                                        style: TextStyle(color: Colors.white70, fontSize: 16)),
                                   ),
-                                  PopupMenuButton<String>(
-                                    iconColor: Colors.white,
-                                    onSelected: (v) {
-                                      if (v == 'sleep') _sleepDialog(context);
-                                      if (v == 'speed') _speedDialog(context);
-                                    },
-                                    itemBuilder: (_) => const [
-                                      PopupMenuItem(value: 'sleep', child: Text('مؤقت النوم')),
-                                      PopupMenuItem(value: 'speed', child: Text('سرعة التشغيل')),
-                                    ],
-                                  ),
+                                  const SizedBox(width: 48),
                                 ],
                               ),
-                            ],
-                          ),
-                          Container(
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(32),
-                              boxShadow: const [
-                                BoxShadow(color: Colors.black38, blurRadius: 30, offset: Offset(0, 12))
-                              ],
-                            ),
-                            child: Art(item: it, size: size, radius: 32),
-                          ),
-                          Column(
-                            children: [
+                              const SizedBox(height: 6),
+                              Container(
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(32),
+                                  boxShadow: const [
+                                    BoxShadow(
+                                        color: Colors.black38, blurRadius: 30, offset: Offset(0, 12))
+                                  ],
+                                ),
+                                child: Art(item: it, size: size, radius: 32),
+                              ),
+                              const SizedBox(height: 20),
                               Text(it.title,
                                   maxLines: 2,
                                   textAlign: TextAlign.center,
@@ -1042,27 +1489,154 @@ class PlayerPage extends StatelessWidget {
                                   textAlign: TextAlign.center,
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(color: Colors.white70, fontSize: 17)),
+                              const SizedBox(height: 10),
+                              const SeekBar(),
+                              const SizedBox(height: 4),
+                              const Controls(),
+                              const SizedBox(height: 18),
+                              Container(
+                                padding: const EdgeInsets.symmetric(vertical: 6),
+                                decoration: glass(true, r: 24),
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: ValueListenableBuilder<Set<String>>(
+                                        valueListenable: handler.favs,
+                                        builder: (context, f, _) {
+                                          final fav = f.contains(it.extras!['sid']);
+                                          return IconButton(
+                                            style: IconButton.styleFrom(
+                                                foregroundColor:
+                                                    fav ? Colors.pinkAccent : Colors.white),
+                                            icon: Icon(
+                                                fav ? Icons.favorite : Icons.favorite_border),
+                                            onPressed: () => handler.toggleFav(),
+                                          );
+                                        },
+                                      ),
+                                    ),
+                                    divider,
+                                    Expanded(
+                                      child: ValueListenableBuilder<DateTime?>(
+                                        valueListenable: handler.sleepAt,
+                                        builder: (context, t, _) => IconButton(
+                                          style: IconButton.styleFrom(
+                                              foregroundColor:
+                                                  t != null ? Colors.amberAccent : Colors.white),
+                                          icon: const Icon(Icons.bedtime_outlined),
+                                          onPressed: () => _sleepDialog(context),
+                                        ),
+                                      ),
+                                    ),
+                                    divider,
+                                    Expanded(
+                                      child: ValueListenableBuilder<double>(
+                                        valueListenable: handler.speedV,
+                                        builder: (context, v, _) => IconButton(
+                                          style: IconButton.styleFrom(
+                                              foregroundColor:
+                                                  v != 1.0 ? Colors.amberAccent : Colors.white),
+                                          icon: const Icon(Icons.speed),
+                                          onPressed: () => _speedDialog(context),
+                                        ),
+                                      ),
+                                    ),
+                                    divider,
+                                    Expanded(
+                                      child: IconButton(
+                                        icon: const Icon(Icons.volume_up_outlined),
+                                        onPressed: () => _volumeSheet(context),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 14),
                             ],
                           ),
-                          const SeekBar(),
-                          const Controls(),
-                          Row(
-                            children: [
-                              IconButton(
-                                  iconSize: 28,
-                                  icon: const Icon(Icons.queue_music),
-                                  onPressed: () => _queue(context)),
-                              const Spacer(),
-                              SizedBox(width: mq.size.width * 0.5, child: const VolumeBar()),
-                            ],
-                          ),
-                        ],
+                        ),
                       ),
-                    ),
-                  ),
-                ),
-              );
-            },
+                      SliverToBoxAdapter(
+                        child: Directionality(
+                          textDirection: TextDirection.rtl,
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(26, 8, 26, 8),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.queue_music, color: Colors.white),
+                                const SizedBox(width: 8),
+                                const Text('التالي',
+                                    style: TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 20,
+                                        fontWeight: FontWeight.bold)),
+                                const Spacer(),
+                                Text('${cur + 1} / ${up.length}',
+                                    style: const TextStyle(color: Colors.white60)),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      SliverList(
+                        delegate: SliverChildBuilderDelegate(
+                          (context, k) {
+                            final idx = cur + k;
+                            final s = up[idx];
+                            final on = k == 0;
+                            return Directionality(
+                              textDirection: TextDirection.rtl,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                                child: Ink(
+                                  decoration: glass(true, r: 20, hi: on),
+                                  child: InkWell(
+                                    borderRadius: BorderRadius.circular(20),
+                                    onTap: () => handler.jumpTo(idx),
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(8),
+                                      child: Row(
+                                        children: [
+                                          Art(item: s, size: 46, radius: 12),
+                                          const SizedBox(width: 12),
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment: CrossAxisAlignment.start,
+                                              children: [
+                                                Text(s.title,
+                                                    maxLines: 1,
+                                                    overflow: TextOverflow.ellipsis,
+                                                    style: TextStyle(
+                                                        color: Colors.white,
+                                                        fontWeight:
+                                                            on ? FontWeight.bold : FontWeight.w500)),
+                                                Text(s.artist ?? '',
+                                                    maxLines: 1,
+                                                    overflow: TextOverflow.ellipsis,
+                                                    style: const TextStyle(
+                                                        color: Colors.white60, fontSize: 13)),
+                                              ],
+                                            ),
+                                          ),
+                                          if (on) const EqBars(),
+                                          SongMenu(item: s, color: Colors.white),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                          childCount: remaining,
+                        ),
+                      ),
+                      const SliverToBoxAdapter(child: SizedBox(height: 24)),
+                    ],
+                  );
+                },
+              ),
+            ),
           ),
         ),
       ),

@@ -40,7 +40,7 @@ jobs:
           mkdir -p $HOME/.android
           cp native/debug.keystore $HOME/.android/debug.keystore
       - name: Build APK
-        run: flutter build apk --release --build-name=1.1.0 --build-number=$(( $(date +%s) / 60 ))
+        run: flutter build apk --release --build-name=1.2.0 --build-number=$(( $(date +%s) / 60 ))
       - uses: actions/upload-artifact@v4
         with:
           name: Aplayer-APK
