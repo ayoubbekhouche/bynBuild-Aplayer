@@ -35,7 +35,12 @@ jobs:
           cp native/res/raw/keep.xml android/app/src/main/res/raw/keep.xml
       - run: flutter pub get
       - run: dart run flutter_launcher_icons
-      - run: flutter build apk --release
+      - name: Install fixed signing key
+        run: |
+          mkdir -p $HOME/.android
+          cp native/debug.keystore $HOME/.android/debug.keystore
+      - name: Build APK
+        run: flutter build apk --release --build-name=1.1.0 --build-number=$(( $(date +%s) / 60 ))
       - uses: actions/upload-artifact@v4
         with:
           name: Aplayer-APK

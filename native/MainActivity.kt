@@ -4,6 +4,10 @@ import android.Manifest
 import android.content.ContentUris
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.AudioManager
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
@@ -12,7 +16,8 @@ import android.util.Size
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
-import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 
 class MainActivity : AudioServiceActivity() {
     private var pending: MethodChannel.Result? = null
@@ -51,7 +56,8 @@ class MainActivity : AudioServiceActivity() {
                 out.add(
                     mapOf(
                         "id" to c.getLong(0), "title" to c.getString(1), "artist" to c.getString(2),
-                        "album" to c.getString(3), "albumId" to c.getLong(4), "duration" to c.getLong(5), "date" to c.getLong(6)
+                        "album" to c.getString(3), "albumId" to c.getLong(4), "duration" to c.getLong(5),
+                        "date" to c.getLong(6)
                     )
                 )
             }
@@ -59,18 +65,42 @@ class MainActivity : AudioServiceActivity() {
         return out
     }
 
-    private fun art(id: Long, aid: Long): ByteArray? = try {
-        if (Build.VERSION.SDK_INT >= 29) {
-            val u = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
-            val bmp = contentResolver.loadThumbnail(u, Size(400, 400), null)
-            val s = ByteArrayOutputStream()
-            bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, s)
-            s.toByteArray()
-        } else {
-            contentResolver.openInputStream(Uri.parse("content://media/external/audio/albumart/$aid"))?.use { it.readBytes() }
+    // صورة كل أغنية على حدة (من داخل ملفها) وتُحفظ كملف مؤقت لاستخدامها في التطبيق والإشعار
+    private fun artFile(id: Long): String? {
+        val dir = File(cacheDir, "art")
+        dir.mkdirs()
+        val f = File(dir, "$id.jpg")
+        if (f.exists() && f.length() > 0) return f.absolutePath
+        val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
+        var bmp: Bitmap? = null
+        val r = MediaMetadataRetriever()
+        try {
+            r.setDataSource(this, uri)
+            val bytes = r.embeddedPicture
+            if (bytes != null) {
+                val o = BitmapFactory.Options()
+                o.inJustDecodeBounds = true
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+                var s = 1
+                while (o.outWidth / (s * 2) >= 600 && o.outHeight / (s * 2) >= 600) s *= 2
+                val o2 = BitmapFactory.Options()
+                o2.inSampleSize = s
+                bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o2)
+            }
+        } catch (e: Exception) {
+        } finally {
+            try { r.release() } catch (e: Exception) {}
         }
-    } catch (e: Exception) {
-        null
+        if (bmp == null && Build.VERSION.SDK_INT >= 29) {
+            try { bmp = contentResolver.loadThumbnail(uri, Size(512, 512), null) } catch (e: Exception) {}
+        }
+        val b = bmp ?: return null
+        return try {
+            FileOutputStream(f).use { b.compress(Bitmap.CompressFormat.JPEG, 88, it) }
+            f.absolutePath
+        } catch (e: Exception) {
+            null
+        }
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -99,11 +129,24 @@ class MainActivity : AudioServiceActivity() {
                 }.start()
                 "art" -> {
                     val id = call.argument<Number>("id")?.toLong() ?: 0L
-                    val aid = call.argument<Number>("aid")?.toLong() ?: 0L
                     Thread {
-                        val b = art(id, aid)
-                        runOnUiThread { result.success(b) }
+                        val p = artFile(id)
+                        runOnUiThread { result.success(p) }
                     }.start()
+                }
+                "getVolume" -> {
+                    val am = getSystemService(AUDIO_SERVICE) as AudioManager
+                    val mx = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                    result.success(if (mx > 0) am.getStreamVolume(AudioManager.STREAM_MUSIC).toDouble() / mx else 0.0)
+                }
+                "setVolume" -> {
+                    try {
+                        val am = getSystemService(AUDIO_SERVICE) as AudioManager
+                        val mx = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                        val v = call.argument<Double>("v") ?: 0.0
+                        am.setStreamVolume(AudioManager.STREAM_MUSIC, Math.round(v * mx).toInt(), 0)
+                    } catch (e: Exception) {}
+                    result.success(true)
                 }
                 else -> result.notImplemented()
             }
