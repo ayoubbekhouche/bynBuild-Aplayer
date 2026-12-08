@@ -3,13 +3,13 @@ package com.aplayer.aplayer
 import android.Manifest
 import android.content.ContentUris
 import android.content.Intent
-import android.app.DownloadManager
-import android.content.Context
-import android.os.Environment
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.AudioManager
+import android.app.DownloadManager
+import android.content.Context
+import android.os.Environment
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
@@ -19,32 +19,11 @@ import android.util.Size
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
-import io.flutter.plugin.common.EventChannel
 import java.io.File
 import java.io.FileOutputStream
 
 class MainActivity : AudioServiceActivity() {
     private var pending: MethodChannel.Result? = null
-    private var shareSink: EventChannel.EventSink? = null
-    private var pendingSharedText: String? = null
-
-    private fun sharedText(intent: Intent?): String? {
-        if (intent?.action != Intent.ACTION_SEND) return null
-        return intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()?.takeIf { it.isNotEmpty() }
-    }
-
-    override fun onCreate(savedInstanceState: android.os.Bundle?) {
-        super.onCreate(savedInstanceState)
-        pendingSharedText = sharedText(intent)
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        sharedText(intent)?.let { text ->
-            if (shareSink != null) shareSink?.success(text) else pendingSharedText = text
-        }
-    }
 
     private fun perms(): Array<String> =
         if (Build.VERSION.SDK_INT >= 33)
@@ -129,33 +108,8 @@ class MainActivity : AudioServiceActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        EventChannel(flutterEngine.dartExecutor.binaryMessenger, "aplayer/share").setStreamHandler(object : EventChannel.StreamHandler {
-            override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
-                shareSink = events
-                pendingSharedText?.let { events?.success(it); pendingSharedText = null }
-            }
-            override fun onCancel(arguments: Any?) { shareSink = null }
-        })
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "aplayer/media").setMethodCallHandler { call, result ->
             when (call.method) {
-                "downloadMp3" -> {
-                    try {
-                        val url = call.argument<String>("url") ?: throw IllegalArgumentException("رابط غير صالح")
-                        val uri = Uri.parse(url)
-                        val name = (uri.lastPathSegment ?: "audio.mp3").replace(Regex("[^A-Za-z0-9._-]"), "_").take(100)
-                        val request = DownloadManager.Request(uri)
-                            .setTitle(name)
-                            .setDescription("Aplayer")
-                            .setMimeType("audio/mpeg")
-                            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                            .setDestinationInExternalPublicDir(Environment.DIRECTORY_MUSIC, "Aplayer/$name")
-                        val manager = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-                        manager.enqueue(request)
-                        result.success("بدأ تنزيل الملف إلى Music/Aplayer")
-                    } catch (e: Exception) {
-                        result.error("DOWNLOAD_ERROR", e.message ?: "تعذر بدء التنزيل", null)
-                    }
-                }
                 "check" -> result.success(granted())
                 "request" -> {
                     if (granted()) result.success(true)
@@ -195,6 +149,77 @@ class MainActivity : AudioServiceActivity() {
                         val v = call.argument<Double>("v") ?: 0.0
                         am.setStreamVolume(AudioManager.STREAM_MUSIC, Math.round(v * mx).toInt(), 0)
                     } catch (e: Exception) {}
+                    result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "aplayer/downloader").setMethodCallHandler { call, result ->
+            val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            val prefs = getSharedPreferences("aplayer_downloads", Context.MODE_PRIVATE)
+            when (call.method) {
+                "enqueue" -> {
+                    try {
+                        val raw = call.argument<String>("url")?.trim().orEmpty()
+                        val uri = Uri.parse(raw)
+                        if (uri.scheme !in listOf("http", "https") || uri.host.isNullOrBlank()) {
+                            result.error("BAD_URL", "رابط غير صالح", null)
+                        } else {
+                            val segment = Uri.decode(uri.lastPathSegment ?: "").substringAfterLast('/')
+                            val safe = segment.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                                .take(100).ifBlank { "aplayer_${System.currentTimeMillis()}" }
+                            val request = DownloadManager.Request(uri)
+                                .setTitle(safe)
+                                .setDescription("Aplayer Downloader")
+                                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                                .setAllowedOverMetered(true)
+                                .setAllowedOverRoaming(false)
+                                .setDestinationInExternalPublicDir(Environment.DIRECTORY_MUSIC, "Aplayer/$safe")
+                            val id = dm.enqueue(request)
+                            val ids = prefs.getStringSet("ids", emptySet())!!.toMutableSet()
+                            ids.add(id.toString())
+                            prefs.edit().putStringSet("ids", ids).apply()
+                            result.success(id)
+                        }
+                    } catch (e: Exception) {
+                        result.error("ENQUEUE_FAILED", e.message, null)
+                    }
+                }
+                "list" -> {
+                    val ids = prefs.getStringSet("ids", emptySet())!!.mapNotNull { it.toLongOrNull() }
+                    val rows = ArrayList<Map<String, Any?>>()
+                    for (id in ids) {
+                        val q = DownloadManager.Query().setFilterById(id)
+                        dm.query(q)?.use { c ->
+                            if (c.moveToFirst()) {
+                                val status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+                                val downloaded = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+                                val total = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+                                val title = try { c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TITLE)) } catch (_: Exception) { "ملف وسائط" }
+                                val state = when (status) {
+                                    DownloadManager.STATUS_RUNNING -> "running"
+                                    DownloadManager.STATUS_PENDING -> "pending"
+                                    DownloadManager.STATUS_PAUSED -> "paused"
+                                    DownloadManager.STATUS_SUCCESSFUL -> "success"
+                                    DownloadManager.STATUS_FAILED -> "failed"
+                                    else -> "unknown"
+                                }
+                                rows.add(mapOf("id" to id, "title" to title, "status" to state,
+                                    "downloaded" to downloaded, "total" to total))
+                            }
+                        }
+                    }
+                    result.success(rows)
+                }
+                "cancel" -> {
+                    val id = call.argument<Number>("id")?.toLong()
+                    if (id != null) {
+                        dm.remove(id)
+                        val ids = prefs.getStringSet("ids", emptySet())!!.toMutableSet()
+                        ids.remove(id.toString())
+                        prefs.edit().putStringSet("ids", ids).apply()
+                    }
                     result.success(true)
                 }
                 else -> result.notImplemented()

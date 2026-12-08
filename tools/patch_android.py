@@ -1,11 +1,12 @@
 import re
 p = 'android/app/src/main/AndroidManifest.xml'
 s = open(p, encoding='utf-8').read()
+if 'android.permission.INTERNET' not in s:
+    s = re.sub(r'(<manifest[^>]*>)', lambda m: m.group(1) + '\\n    <uses-permission android:name="android.permission.INTERNET"/>', s, count=1)
 if 'com.ryanheise.audioservice.AudioService' not in s:
     if 'xmlns:tools' not in s:
         s = s.replace('<manifest ', '<manifest xmlns:tools="http://schemas.android.com/tools" ', 1)
     perms = '''
-    <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO"/>
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
@@ -32,20 +33,3 @@ if 'com.ryanheise.audioservice.AudioService' not in s:
     '''
     s = s.replace('</application>', comps + '</application>', 1)
     open(p, 'w', encoding='utf-8').write(s)
-
-# Receive shared YouTube/audio URLs and hand them to Flutter.
-s = open(p, encoding='utf-8').read()
-if 'android.intent.action.SEND' not in s:
-    marker = '<activity'
-    start = s.find(marker)
-    if start >= 0:
-        close = s.find('</activity>', start)
-        if close >= 0:
-            filt = '''            <intent-filter>
-                <action android:name="android.intent.action.SEND" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="text/plain" />
-            </intent-filter>
-'''
-            s = s[:close] + filt + s[close:]
-            open(p, 'w', encoding='utf-8').write(s)

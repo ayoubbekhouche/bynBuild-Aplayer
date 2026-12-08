@@ -10,9 +10,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'downloader.dart';
 
 const MethodChannel _ch = MethodChannel('aplayer/media');
-const EventChannel _shareChannel = EventChannel('aplayer/share');
 late PlayerHandler handler;
 final ValueNotifier<ThemeMode> themeMode = ValueNotifier(ThemeMode.dark);
 
@@ -469,19 +469,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   String q = '';
   int sortMode = 2; // 0 تاريخ تنازلي، 1 تاريخ تصاعدي، 2 اسم تصاعدي، 3 اسم تنازلي
   final sc = TextEditingController();
-  StreamSubscription<dynamic>? _shareSub;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _load();
-    _shareSub = _shareChannel.receiveBroadcastStream().listen((value) {
-      final shared = value?.toString().trim() ?? '';
-      final match = RegExp(r'https?://\S+').firstMatch(shared);
-      final link = (match?.group(0) ?? shared).replaceAll(RegExp(r'[)\]>,.]+$'), '');
-      if (link.isNotEmpty && mounted) _openDownloadTool(sharedLink: link);
-    });
     SharedPreferences.getInstance().then((sp) {
       if (mounted) setState(() => sortMode = sp.getInt('sort') ?? 2);
     });
@@ -496,7 +489,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _shareSub?.cancel();
     sc.dispose();
     super.dispose();
   }
@@ -628,85 +620,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     );
   }
 
-  void _openDownloadTool({String? sharedLink}) {
-    final controller = TextEditingController(text: sharedLink ?? '');
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (sheetContext) => StatefulBuilder(
-        builder: (context, refresh) => SafeArea(
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(20, 8, 20, 20 + MediaQuery.of(context).viewInsets.bottom),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const Text('تحميل الموسيقى', style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold)),
-                const SizedBox(height: 8),
-                const Text('الصق رابط ملف صوتي مباشر بصيغة MP3، أو شاركه من تطبيق يدعم روابط الملفات الصوتية.'),
-                const SizedBox(height: 14),
-                TextField(
-                  controller: controller,
-                  keyboardType: TextInputType.url,
-                  textDirection: TextDirection.ltr,
-                  decoration: InputDecoration(
-                    hintText: 'https://example.com/audio.mp3',
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
-                    prefixIcon: const Icon(Icons.link),
-                    suffixIcon: IconButton(
-                      tooltip: 'لصق',
-                      icon: const Icon(Icons.content_paste),
-                      onPressed: () async {
-                        final data = await Clipboard.getData(Clipboard.kTextPlain);
-                        if (data?.text != null) {
-                          controller.text = data!.text!.trim();
-                          refresh(() {});
-                        }
-                      },
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                FilledButton.icon(
-                  icon: const Icon(Icons.download),
-                  label: const Text('تنزيل ملف MP3'),
-                  onPressed: () async {
-                    final uri = Uri.tryParse(controller.text.trim());
-                    if (uri == null || !uri.hasScheme || (uri.scheme != 'https' && uri.scheme != 'http')) {
-                      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('أدخل رابطاً صحيحاً')));
-                      return;
-                    }
-                    final host = uri.host.toLowerCase();
-                    if (host == 'youtube.com' || host.endsWith('.youtube.com') || host == 'youtu.be' || host == 'm.youtube.com') {
-                      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('روابط YouTube لا توفر تنزيل MP3 مباشراً. استخدم التنزيل الرسمي داخل YouTube للمحتوى المتاح، أو رابط ملف صوتي يملكه صاحبه.')));
-                      return;
-                    }
-                    if (!uri.path.toLowerCase().endsWith('.mp3')) {
-                      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('يدعم هذا الإصدار روابط MP3 المباشرة فقط')));
-                      return;
-                    }
-                    try {
-                      final result = await _ch.invokeMethod<String>('downloadMp3', {'url': uri.toString()});
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(result ?? 'بدأ التنزيل')));
-                      }
-                    } on PlatformException catch (e) {
-                      if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message ?? 'تعذر بدء التنزيل')));
-                    }
-                  },
-                ),
-                const SizedBox(height: 8),
-                Text('ملاحظة: روابط YouTube تُستقبل عند المشاركة، لكن التطبيق لا يستخرج منها الصوت. التنزيل المباشر مخصص للملفات التي تملك حق تنزيلها.',
-                  style: Theme.of(context).textTheme.bodySmall),
-              ],
-            ),
-          ),
-        ),
-      ),
-    ).whenComplete(controller.dispose);
-  }
-
   void _settings() {
     showModalBottomSheet<void>(
       context: context,
@@ -714,15 +627,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            ListTile(
-              leading: const Icon(Icons.download_rounded),
-              title: const Text('تحميل الموسيقى'),
-              subtitle: const Text('لصق رابط أو مشاركة رابط صوت'),
-              onTap: () {
-                Navigator.pop(c);
-                _openDownloadTool();
-              },
-            ),
             ValueListenableBuilder<ThemeMode>(
               valueListenable: themeMode,
               builder: (c, m, _) => SwitchListTile(
@@ -731,6 +635,23 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 value: m == ThemeMode.dark,
                 onChanged: (_) => toggleTheme(),
               ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.downloading_rounded, color: Color(0xFF6554F0)),
+              title: const Text('Aplayer Downloader'),
+              subtitle: const Text('تنزيل الملفات الصوتية والمرئية المباشرة'),
+              onTap: () {
+                Navigator.pop(c);
+                showModalBottomSheet<void>(
+                  context: context,
+                  isScrollControlled: true,
+                  backgroundColor: Theme.of(context).colorScheme.surface,
+                  shape: const RoundedRectangleBorder(
+                    borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+                  ),
+                  builder: (_) => const AplayerDownloaderSheet(),
+                );
+              },
             ),
             ListTile(
               leading: const Icon(Icons.refresh),
