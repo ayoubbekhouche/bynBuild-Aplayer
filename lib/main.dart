@@ -407,6 +407,131 @@ BoxDecoration glass(bool dark, {double r = 24, bool hi = false}) {
   );
 }
 
+/// A layered, blurred glass surface with a raised 3D edge and specular highlight.
+class LiquidGlassSurface extends StatelessWidget {
+  final Widget child;
+  final BorderRadius borderRadius;
+  final EdgeInsetsGeometry padding;
+  final bool emphasized;
+  const LiquidGlassSurface({
+    super.key,
+    required this.child,
+    this.borderRadius = const BorderRadius.all(Radius.circular(24)),
+    this.padding = EdgeInsets.zero,
+    this.emphasized = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = isDark(context);
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: borderRadius,
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(dark ? 0.28 : 0.13),
+            blurRadius: 18,
+            offset: const Offset(0, 7),
+          ),
+          BoxShadow(
+            color: Colors.white.withOpacity(dark ? 0.18 : 0.72),
+            blurRadius: 9,
+            spreadRadius: -4,
+            offset: const Offset(0, -3),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: borderRadius,
+        child: BackdropFilter(
+          filter: ui.ImageFilter.blur(sigmaX: 22, sigmaY: 22),
+          child: Container(
+            padding: padding,
+            decoration: BoxDecoration(
+              borderRadius: borderRadius,
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: dark
+                    ? (emphasized
+                        ? const [Color(0x887B8DFF), Color(0x554A54A0), Color(0x33212A54)]
+                        : const [Color(0x66FFFFFF), Color(0x222D3A68), Color(0x443B4770)])
+                    : (emphasized
+                        ? const [Color(0xDDFFFFFF), Color(0x99DCE8FF), Color(0x66AABDE8)]
+                        : const [Color(0xCCFFFFFF), Color(0x77FFFFFF), Color(0x55C8D8F2)]),
+                stops: const [0, 0.48, 1],
+              ),
+              border: Border.all(
+                width: 1.25,
+                color: dark ? const Color(0x99FFFFFF) : const Color(0xCCFFFFFF),
+              ),
+            ),
+            child: Stack(
+              children: [
+                Positioned(
+                  left: 8,
+                  right: 8,
+                  top: 0,
+                  child: IgnorePointer(
+                    child: Container(
+                      height: 1.2,
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(colors: [
+                          Colors.white.withOpacity(0),
+                          Colors.white.withOpacity(dark ? 0.85 : 1),
+                          Colors.white.withOpacity(0),
+                        ]),
+                      ),
+                    ),
+                  ),
+                ),
+                child,
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Persistent draggable scrollbar thumb for fast navigation through long lists.
+class FastScrollList extends StatelessWidget {
+  final ScrollController controller;
+  final Widget child;
+  const FastScrollList({super.key, required this.controller, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = isDark(context);
+    return ScrollbarTheme(
+      data: ScrollbarThemeData(
+        thumbColor: WidgetStatePropertyAll(
+          dark ? const Color(0xDDE6E9FF) : const Color(0xCC5146B8),
+        ),
+        trackColor: WidgetStatePropertyAll(
+          dark ? const Color(0x338FFFFFFF) : const Color(0x225146B8),
+        ),
+        trackBorderColor: WidgetStatePropertyAll(
+          dark ? const Color(0x338FFFFFFF) : const Color(0x225146B8),
+        ),
+        thickness: const WidgetStatePropertyAll(4.5),
+        radius: const Radius.circular(12),
+      ),
+      child: Scrollbar(
+        controller: controller,
+        thumbVisibility: true,
+        trackVisibility: true,
+        interactive: true,
+        thickness: 4.5,
+        radius: const Radius.circular(12),
+        scrollbarOrientation: ScrollbarOrientation.right,
+        child: child,
+      ),
+    );
+  }
+}
+
 class Backdrop extends StatelessWidget {
   final Widget child;
   final bool forceDark;
@@ -725,11 +850,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     const labels = ['الأغاني', 'أعجبتني', 'الفنانين'];
     const icons = [Icons.music_note, Icons.favorite_border, Icons.person_outline];
     final cs = Theme.of(context).colorScheme;
-    return Container(
-      margin: const EdgeInsets.fromLTRB(14, 4, 14, 8),
+    return LiquidGlassSurface(
+      borderRadius: BorderRadius.circular(28),
       padding: const EdgeInsets.all(4),
-      decoration: glass(isDark(context), r: 28),
-      child: Row(
+      child: Container(
+        margin: const EdgeInsets.fromLTRB(14, 4, 14, 8),
+        child: Row(
         children: [
           for (var i = 0; i < 3; i++)
             Expanded(
@@ -741,7 +867,30 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   padding: const EdgeInsets.symmetric(vertical: 10),
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(24),
-                    color: tab == i ? const Color(0xFF5B4BF0) : Colors.transparent,
+                    gradient: tab == i
+                        ? const LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            colors: [Color(0xFF8C9BFF), Color(0xFF5B4BF0), Color(0xFF3930A8)],
+                          )
+                        : null,
+                    border: tab == i
+                        ? Border.all(color: Colors.white.withOpacity(0.72), width: 1.1)
+                        : null,
+                    boxShadow: tab == i
+                        ? [
+                            BoxShadow(
+                              color: const Color(0xFF4E43D6).withOpacity(0.30),
+                              blurRadius: 12,
+                              offset: const Offset(0, 4),
+                            ),
+                            const BoxShadow(
+                              color: Color(0x66FFFFFF),
+                              blurRadius: 5,
+                              offset: Offset(0, -2),
+                            ),
+                          ]
+                        : const [],
                   ),
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.center,
@@ -764,10 +913,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               ),
             ),
         ],
+        ),
       ),
     );
   }
-
   Widget _nav() {
     const labels = ['الرئيسية', 'الحديثة', 'الأكثر تشغيلًا'];
     const icons = [
@@ -818,15 +967,19 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 child: Container(
                   height: 76,
                   decoration: BoxDecoration(
-                    color: dark
-                        ? const Color(0x553D4770)
-                        : const Color(0x99FFFFFF),
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: dark
+                          ? const [Color(0x887F91C8), Color(0x55414F83), Color(0x44303B69)]
+                          : const [Color(0xE6FFFFFF), Color(0x99EAF2FF), Color(0x66B7C9E8)],
+                    ),
                     borderRadius: BorderRadius.circular(30),
                     border: Border.all(
                       color: dark
                           ? const Color(0x66FFFFFF)
                           : const Color(0x99FFFFFF),
-                      width: 1.2,
+                      width: 1.5,
                     ),
                     boxShadow: [
                       BoxShadow(
@@ -865,14 +1018,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                   end: Alignment.bottomRight,
                                   colors: dark
                                       ? const [
-                                          Color(0x667FFFFFFF),
-                                          Color(0x334FFFFFFF),
-                                          Color(0x226FFFFFFF),
+                                          Color(0xAAFFFFFF),
+                                          Color(0x665B6FA8),
+                                          Color(0x44313D70),
                                         ]
                                       : const [
-                                          Color(0xCCFFFFFF),
-                                          Color(0x88FFFFFF),
-                                          Color(0x55FFFFFF),
+                                          Color(0xF2FFFFFF),
+                                          Color(0xBBDDE9FF),
+                                          Color(0x889DB5DF),
                                         ],
                                 ),
                                 border: Border.all(
@@ -881,14 +1034,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                 ),
                                 boxShadow: [
                                   BoxShadow(
-                                    color: Colors.white.withOpacity(0.20),
-                                    blurRadius: 12,
-                                    spreadRadius: -3,
+                                    color: Colors.white.withOpacity(0.42),
+                                    blurRadius: 16,
+                                    spreadRadius: -2,
+                                    offset: const Offset(0, -2),
                                   ),
                                   BoxShadow(
                                     color: Colors.black.withOpacity(0.12),
-                                    blurRadius: 10,
-                                    offset: const Offset(0, 3),
+                                    blurRadius: 14,
+                                    offset: const Offset(0, 5),
                                   ),
                                 ],
                               ),
@@ -1031,14 +1185,30 @@ class Msg extends StatelessWidget {
 
 // ───────────────────────── Song list ─────────────────────────
 
-class SongListView extends StatelessWidget {
+class SongListView extends StatefulWidget {
   final List<MediaItem> list;
   final Map<String, int>? counts;
   final Future<void> Function()? onRefresh;
   const SongListView({super.key, required this.list, this.counts, this.onRefresh});
 
   @override
+  State<SongListView> createState() => _SongListViewState();
+}
+
+class _SongListViewState extends State<SongListView> {
+  final ScrollController _scrollController = ScrollController();
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final list = widget.list;
+    final counts = widget.counts;
+    final onRefresh = widget.onRefresh;
     final cs = Theme.of(context).colorScheme;
     return StreamBuilder<MediaItem?>(
       stream: handler.mediaItem,
@@ -1046,7 +1216,8 @@ class SongListView extends StatelessWidget {
       builder: (context, snap) {
         final cur = snap.data?.id;
         final lv = ListView.builder(
-          padding: const EdgeInsets.only(bottom: 12),
+          controller: _scrollController,
+          padding: const EdgeInsets.only(left: 10, right: 8, bottom: 12),
           itemCount: list.length + 1,
           itemBuilder: (context, i) {
             if (i == 0) {
@@ -1093,7 +1264,10 @@ class SongListView extends StatelessWidget {
             );
           },
         );
-        return onRefresh == null ? lv : RefreshIndicator(onRefresh: onRefresh!, child: lv);
+        final fast = FastScrollList(controller: _scrollController, child: lv);
+        return onRefresh == null
+            ? fast
+            : RefreshIndicator(onRefresh: onRefresh!, child: fast);
       },
     );
   }
@@ -1116,12 +1290,15 @@ class SongTile extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
-      child: Ink(
-        decoration: glass(isDark(context), hi: playing),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(24),
-          onTap: onTap,
-          child: Padding(
+      child: LiquidGlassSurface(
+        borderRadius: BorderRadius.circular(24),
+        emphasized: playing,
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(24),
+            onTap: onTap,
+            child: Padding(
             padding: const EdgeInsets.all(10),
             child: Row(
               children: [
@@ -1151,6 +1328,7 @@ class SongTile extends StatelessWidget {
             ),
           ),
         ),
+      ),
       ),
     );
   }
@@ -1275,12 +1453,26 @@ class _EqBarsState extends State<EqBars> with SingleTickerProviderStateMixin {
 
 // ───────────────────────── Artists ─────────────────────────
 
-class ArtistsView extends StatelessWidget {
+class ArtistsView extends StatefulWidget {
   final List<MediaItem> songs;
   const ArtistsView({super.key, required this.songs});
 
   @override
+  State<ArtistsView> createState() => _ArtistsViewState();
+}
+
+class _ArtistsViewState extends State<ArtistsView> {
+  final ScrollController _scrollController = ScrollController();
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final songs = widget.songs;
     final g = <String, List<MediaItem>>{};
     for (final s in songs) {
       g.putIfAbsent(s.artist ?? 'فنان غير معروف', () => []).add(s);
@@ -1288,18 +1480,21 @@ class ArtistsView extends StatelessWidget {
     final names = g.keys.toList()..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
     if (names.isEmpty) return const Msg(icon: Icons.person_off_outlined, text: 'لا توجد نتائج');
     final cs = Theme.of(context).colorScheme;
-    return ListView.builder(
-      padding: const EdgeInsets.only(bottom: 12),
+    final listView = ListView.builder(
+      controller: _scrollController,
+      padding: const EdgeInsets.only(left: 10, right: 8, bottom: 12),
       itemCount: names.length,
       itemBuilder: (context, i) {
         final name = names[i];
         final list = g[name]!;
         return Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
-          child: Ink(
-            decoration: glass(isDark(context)),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(24),
+          child: LiquidGlassSurface(
+            borderRadius: BorderRadius.circular(24),
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(24),
               onTap: () => Navigator.push(context,
                   MaterialPageRoute<void>(builder: (_) => ArtistPage(name: name, list: list))),
               child: Padding(
@@ -1329,10 +1524,12 @@ class ArtistsView extends StatelessWidget {
                 ),
               ),
             ),
+            ),
           ),
         );
       },
     );
+    return FastScrollList(controller: _scrollController, child: listView);
   }
 }
 
