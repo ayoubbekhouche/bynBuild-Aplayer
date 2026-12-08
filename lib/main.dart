@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
@@ -465,6 +466,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   String status = 'loading';
   int tab = 0; // 0 الأغاني، 1 أعجبتني، 2 الفنانين
   int nav = 0; // 0 الرئيسية، 1 الحديثة، 2 الأكثر تشغيلًا
+  double? _navDragLeft;
   bool searching = false;
   String q = '';
   int sortMode = 2; // 0 تاريخ تنازلي، 1 تاريخ تصاعدي، 2 اسم تصاعدي، 3 اسم تنازلي
@@ -767,34 +769,205 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   Widget _nav() {
+    const labels = ['الرئيسية', 'الحديثة', 'الأكثر تشغيلًا'];
+    const icons = [
+      Icons.home_rounded,
+      Icons.history_rounded,
+      Icons.bar_chart_rounded,
+    ];
+
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
-      child: Container(
-        decoration: glass(isDark(context), r: 30),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(30),
-          child: NavigationBar(
-            backgroundColor: Colors.transparent,
-            surfaceTintColor: Colors.transparent,
-            elevation: 0,
-            height: 68,
-            indicatorColor: const Color(0x665B4BF0),
-            selectedIndex: nav,
-            onDestinationSelected: (i) => setState(() => nav = i),
-            destinations: const [
-              NavigationDestination(
-                  icon: Icon(Icons.home_outlined),
-                  selectedIcon: Icon(Icons.home_rounded),
-                  label: 'الرئيسية'),
-              NavigationDestination(
-                  icon: Icon(Icons.history), selectedIcon: Icon(Icons.history), label: 'الحديثة'),
-              NavigationDestination(
-                  icon: Icon(Icons.bar_chart_rounded),
-                  selectedIcon: Icon(Icons.bar_chart_rounded),
-                  label: 'الأكثر تشغيلًا'),
-            ],
-          ),
-        ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final width = constraints.maxWidth;
+          final segment = width / 3;
+          final selectedLeft = (2 - nav) * segment;
+          final pillLeft = (_navDragLeft ?? selectedLeft)
+              .clamp(0.0, width - segment)
+              .toDouble();
+          final dark = isDark(context);
+
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onHorizontalDragStart: (_) {
+              setState(() => _navDragLeft = selectedLeft);
+            },
+            onHorizontalDragUpdate: (details) {
+              setState(() {
+                _navDragLeft = ((_navDragLeft ?? selectedLeft) +
+                        details.delta.dx)
+                    .clamp(0.0, width - segment)
+                    .toDouble();
+              });
+            },
+            onHorizontalDragEnd: (_) {
+              final physicalSlot = (pillLeft / segment).round().clamp(0, 2);
+              setState(() {
+                nav = 2 - physicalSlot;
+                _navDragLeft = null;
+              });
+            },
+            onHorizontalDragCancel: () {
+              setState(() => _navDragLeft = null);
+            },
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(30),
+              child: BackdropFilter(
+                filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                child: Container(
+                  height: 76,
+                  decoration: BoxDecoration(
+                    color: dark
+                        ? const Color(0x553D4770)
+                        : const Color(0x99FFFFFF),
+                    borderRadius: BorderRadius.circular(30),
+                    border: Border.all(
+                      color: dark
+                          ? const Color(0x66FFFFFF)
+                          : const Color(0x99FFFFFF),
+                      width: 1.2,
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withOpacity(dark ? 0.18 : 0.08),
+                        blurRadius: 18,
+                        offset: const Offset(0, 5),
+                      ),
+                      BoxShadow(
+                        color: Colors.white.withOpacity(dark ? 0.10 : 0.55),
+                        blurRadius: 8,
+                        spreadRadius: -3,
+                        offset: const Offset(0, -2),
+                      ),
+                    ],
+                  ),
+                  child: Stack(
+                    children: [
+                      AnimatedPositioned(
+                        duration: _navDragLeft == null
+                            ? const Duration(milliseconds: 280)
+                            : Duration.zero,
+                        curve: Curves.easeOutCubic,
+                        left: pillLeft + 4,
+                        top: 4,
+                        bottom: 4,
+                        width: segment - 8,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(26),
+                          child: BackdropFilter(
+                            filter: ui.ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+                            child: Container(
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(26),
+                                gradient: LinearGradient(
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                  colors: dark
+                                      ? const [
+                                          Color(0x667FFFFFFF),
+                                          Color(0x334FFFFFFF),
+                                          Color(0x226FFFFFFF),
+                                        ]
+                                      : const [
+                                          Color(0xCCFFFFFF),
+                                          Color(0x88FFFFFF),
+                                          Color(0x55FFFFFF),
+                                        ],
+                                ),
+                                border: Border.all(
+                                  color: Colors.white.withOpacity(0.62),
+                                  width: 1.1,
+                                ),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: Colors.white.withOpacity(0.20),
+                                    blurRadius: 12,
+                                    spreadRadius: -3,
+                                  ),
+                                  BoxShadow(
+                                    color: Colors.black.withOpacity(0.12),
+                                    blurRadius: 10,
+                                    offset: const Offset(0, 3),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      Row(
+                        children: List.generate(3, (i) {
+                          final selected = nav == i;
+                          return Expanded(
+                            child: Material(
+                              color: Colors.transparent,
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(26),
+                                onTap: () => setState(() {
+                                  nav = i;
+                                  _navDragLeft = null;
+                                }),
+                                child: SizedBox(
+                                  height: 76,
+                                  child: Column(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      AnimatedScale(
+                                        scale: selected ? 1.08 : 1.0,
+                                        duration:
+                                            const Duration(milliseconds: 220),
+                                        curve: Curves.easeOutBack,
+                                        child: Icon(
+                                          icons[i],
+                                          size: 25,
+                                          color: selected
+                                              ? (dark
+                                                  ? Colors.white
+                                                  : const Color(0xFF30266F))
+                                              : (dark
+                                                  ? Colors.white70
+                                                  : Colors.black54),
+                                        ),
+                                      ),
+                                      const SizedBox(height: 4),
+                                      AnimatedDefaultTextStyle(
+                                        duration:
+                                            const Duration(milliseconds: 180),
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: selected
+                                              ? FontWeight.w700
+                                              : FontWeight.w500,
+                                          color: selected
+                                              ? (dark
+                                                  ? Colors.white
+                                                  : const Color(0xFF30266F))
+                                              : (dark
+                                                  ? Colors.white70
+                                                  : Colors.black54),
+                                        ),
+                                        child: Text(
+                                          labels[i],
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          );
+                        }),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
       ),
     );
   }
