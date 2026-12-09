@@ -166,16 +166,24 @@ class MainActivity : AudioServiceActivity() {
                         if (uri.scheme !in listOf("http", "https") || uri.host.isNullOrBlank()) {
                             result.error("BAD_URL", "رابط غير صالح", null)
                         } else {
-                            val segment = Uri.decode(uri.lastPathSegment ?: "").substringAfterLast('/')
+                            val requestedName = call.argument<String>("fileName")?.trim().orEmpty()
+                            val segment = if (requestedName.isNotBlank()) requestedName else Uri.decode(uri.lastPathSegment ?: "").substringAfterLast('/')
                             val safe = segment.replace(Regex("[^A-Za-z0-9._-]"), "_")
-                                .take(100).ifBlank { "aplayer_${System.currentTimeMillis()}" }
+                                .take(120).ifBlank { "aplayer_${System.currentTimeMillis()}" }
+                            val displayTitle = call.argument<String>("title")?.trim().orEmpty().ifBlank { safe }
                             val request = DownloadManager.Request(uri)
-                                .setTitle(safe)
+                                .setTitle(displayTitle.take(180))
                                 .setDescription("Aplayer Downloader")
                                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                                 .setAllowedOverMetered(true)
                                 .setAllowedOverRoaming(false)
                                 .setDestinationInExternalPublicDir(Environment.DIRECTORY_MUSIC, "Aplayer/$safe")
+                            val headers = call.argument<Map<String, String>>("headers") ?: emptyMap()
+                            headers.forEach { (name, value) ->
+                                if (name.equals("Authorization", ignoreCase = true) || name.equals("User-Agent", ignoreCase = true)) {
+                                    request.addRequestHeader(name, value)
+                                }
+                            }
                             val id = dm.enqueue(request)
                             val ids = prefs.getStringSet("ids", emptySet())!!.toMutableSet()
                             ids.add(id.toString())

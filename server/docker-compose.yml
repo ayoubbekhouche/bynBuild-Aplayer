@@ -1,0 +1,13 @@
+services:
+  aplayer-youtube:
+    build: .
+    container_name: aplayer-youtube
+    restart: unless-stopped
+    environment:
+      APPLAYER_API_KEY: ${APPLAYER_API_KEY:?Set APPLAYER_API_KEY in .env}
+      MAX_VIDEO_DURATION: ${MAX_VIDEO_DURATION:-14400}
+      MAX_CONCURRENT_DOWNLOADS: ${MAX_CONCURRENT_DOWNLOADS:-2}
+      DOWNLOADS_PER_MINUTE: ${DOWNLOADS_PER_MINUTE:-5}
+    ports:
+      - "127.0.0.1:8080:8080"
+    init: true
