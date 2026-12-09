@@ -1288,47 +1288,58 @@ class SongTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final dark = isDark(context);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
-      child: LiquidGlassSurface(
-        borderRadius: BorderRadius.circular(24),
-        emphasized: playing,
-        child: Material(
-          color: Colors.transparent,
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(20),
+        child: Ink(
+          decoration: BoxDecoration(
+            color: playing
+                ? (dark ? const Color(0x443F46A5) : const Color(0xFFE8E9FF))
+                : (dark ? const Color(0x1EFFFFFF) : const Color(0xBFFFFFFF)),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: playing
+                  ? const Color(0x665F62FF)
+                  : (dark ? const Color(0x18FFFFFF) : const Color(0x225146B8)),
+            ),
+          ),
           child: InkWell(
-            borderRadius: BorderRadius.circular(24),
+            borderRadius: BorderRadius.circular(20),
             onTap: onTap,
             child: Padding(
-            padding: const EdgeInsets.all(10),
-            child: Row(
-              children: [
-                Art(item: item, size: 56, radius: 16),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(item.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: playing ? FontWeight.bold : FontWeight.w600)),
-                      const SizedBox(height: 3),
-                      Text('${item.artist ?? ''} • ${fmt(item.duration ?? Duration.zero)}$extra',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant)),
-                    ],
+              padding: const EdgeInsets.all(10),
+              child: Row(
+                children: [
+                  Art(item: item, size: 56, radius: 14),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(item.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: playing ? FontWeight.bold : FontWeight.w600)),
+                        const SizedBox(height: 3),
+                        Text('${item.artist ?? ''} • ${fmt(item.duration ?? Duration.zero)}$extra',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant)),
+                      ],
+                    ),
                   ),
-                ),
-                if (playing) const EqBars(),
-                SongMenu(item: item),
-              ],
+                  if (playing) const EqBars(),
+                  SongMenu(item: item),
+                ],
+              ),
             ),
           ),
         ),
-      ),
       ),
     );
   }
@@ -1489,11 +1500,10 @@ class _ArtistsViewState extends State<ArtistsView> {
         final list = g[name]!;
         return Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
-          child: LiquidGlassSurface(
-            borderRadius: BorderRadius.circular(24),
-            child: Material(
-              color: Colors.transparent,
-              child: InkWell(
+          child: Material(
+            color: isDark(context) ? const Color(0x1EFFFFFF) : const Color(0xBFFFFFFF),
+            borderRadius: BorderRadius.circular(20),
+            child: InkWell(
                 borderRadius: BorderRadius.circular(24),
               onTap: () => Navigator.push(context,
                   MaterialPageRoute<void>(builder: (_) => ArtistPage(name: name, list: list))),
@@ -1523,7 +1533,6 @@ class _ArtistsViewState extends State<ArtistsView> {
                   ],
                 ),
               ),
-            ),
             ),
           ),
         );
